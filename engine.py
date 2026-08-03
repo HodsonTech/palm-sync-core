@@ -48,10 +48,36 @@ import os
 import sys
 import hashlib
 
+try:
+    import tomllib as _toml
+except ModuleNotFoundError:
+    import tomli as _toml
+
 import palm_writer as pw
 import sync_state as st
 import id_map
 import cloud_backup
+import paths
+
+
+def load_config(path=None):
+    """Real per-user config -- never lives in the (often shared, read-only
+    once packaged) code directory. Checked in order: an explicit path,
+    ~/.palm365/<device>/config.toml (paths.state_file, same place id_map.py
+    keeps its own state -- device id comes from $PALM365_DEVICE, which a
+    provider's jpilot plugin already sets before invoking its script),
+    then finally ./config.toml for a bare dev checkout with no plugin/env
+    var involved. Schema (which top-level sections exist, e.g. [graph] vs
+    [google]) is entirely up to the provider package -- this just finds
+    and parses the file."""
+    if path is None:
+        state_path = paths.state_file("config.toml")
+        path = state_path if os.path.exists(state_path) else "config.toml"
+    if not os.path.exists(path):
+        sys.exit(f"Missing config.toml (expected at {path!r} -- copy "
+                  f"config.example.toml there, or run setup.py).")
+    with open(path, "rb") as f:
+        return _toml.load(f)
 
 
 # ---------------------------------------------------------------------------
