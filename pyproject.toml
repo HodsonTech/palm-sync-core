@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "palm-sync-core"
+version = "1.0"
+description = "Provider-agnostic Palm OS <-> cloud sync engine (pilot-link I/O, stable-id reconciliation, .pc3 delta writing)"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Jeff Hodson", email = "jeff@hodsontech.com" }]
+requires-python = ">=3.11"
+
+[tool.setuptools]
+py-modules = ["palm_writer", "id_map", "paths", "sync_state", "cloud_backup", "engine"]
