@@ -335,15 +335,18 @@ def _check_jpilot_not_running():
     no longer alive is stale (jpilot itself would have cleaned it up on next
     launch) and doesn't block us.
 
-    Skipped when PALM365_FROM_JPILOT_PLUGIN is set: the jpilot plugin's own
-    plugin_startup/plugin_post_sync hooks are BY DEFINITION invoked while
-    jpilot is running (jpilot itself called us), so the "jpilot might have
-    it open" premise doesn't apply the same way there -- see the plugin's
-    own comments for why writing at those specific moments is still safe
+    Skipped when PALM_SYNC_FROM_JPILOT_PLUGIN (or the original
+    PALM365_FROM_JPILOT_PLUGIN, kept for already-installed palm365-mac
+    plugin binaries) is set: a jpilot plugin's plugin_startup/
+    plugin_post_sync hooks are BY DEFINITION invoked while jpilot is
+    running (jpilot itself called us), so the "jpilot might have it open"
+    premise doesn't apply the same way there -- see the plugin's own
+    comments for why writing at those specific moments is still safe
     (our writes are atomic tmp-file-then-rename, so no torn reads even if
     jpilot's GUI re-reads mid-write; worst case is briefly stale GUI data,
     not corruption)."""
-    if os.environ.get("PALM365_FROM_JPILOT_PLUGIN"):
+    if (os.environ.get("PALM_SYNC_FROM_JPILOT_PLUGIN")
+            or os.environ.get("PALM365_FROM_JPILOT_PLUGIN")):
         return
     pidfile = os.path.expanduser("~/.jpilot/jpilot.pid")
     if not os.path.exists(pidfile):
