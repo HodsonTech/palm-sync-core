@@ -123,8 +123,27 @@ def _event_sig_from_rec(e):
 
 
 def _event_sig_from_row(row):
+    """Untimed (all-day) events store LOCAL wall-clock midnight in their
+    epoch (see palm_writer.py's _tm_to_epoch docstring -- Palm records have
+    no timezone concept at all), matching the LOCAL-tzinfo datetime a
+    field-mapper's build_event() now produces for an all-day cloud item
+    (see e.g. google_field_mapper.py's _parse_google_dt). So the signature
+    must read the epoch back as LOCAL time for these, not UTC -- reading
+    it as UTC re-derives the wrong wall-clock date whenever the system's
+    local timezone is west of Greenwich (confirmed live: a Google all-day
+    event stored via UTC-midnight rounded to the PREVIOUS local day, and
+    the row-side signature, forced through UTC, then never matched the
+    build-side one -- the event stayed 'pending' forever and got
+    re-pushed as a duplicate on the next full sync). Timed events keep
+    the existing UTC interpretation, already validated against real
+    hardware -- only the untimed branch is new."""
     try:
-        iso, _ = _palm_epoch_to_iso(row.get("Start Time") or "")
+        if row.get("Untimed"):
+            import datetime as _dt
+            dt = _dt.datetime.fromtimestamp(int(row.get("Start Time") or 0))
+            iso = dt.strftime("%Y-%m-%dT%H:%M:%S")
+        else:
+            iso, _ = _palm_epoch_to_iso(row.get("Start Time") or "")
     except Exception:
         iso = ""
     return _event_signature(row.get("Summary"), iso)
@@ -535,11 +554,7 @@ def cmd_pushup_events(cfg, gc, field_mapper, dry_run):
             continue          # recurring instance — never a device creation
         if imap.by_palm("event", r["Record ID"]) is not None:
             continue          # already linked -- not a new device creation
-        try:
-            s_iso, _ = _palm_epoch_to_iso(r["Start Time"])
-        except Exception:
-            s_iso = ""
-        sig = _event_signature(r["Summary"], s_iso)
+        sig = _event_sig_from_row(r)
         if sig in origin_sigs:
             continue          # this event came from the cloud — leave it
         device_rows.append(r)
