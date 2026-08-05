@@ -231,11 +231,16 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
     stats = {"new": 0, "pending": 0, "changed": 0, "unchanged": 0, "deleted": 0}
 
     # Read once, used both to preserve unchanged records' original bytes
-    # below and for deletion pc3 entries further down.
+    # below and for deletion pc3 entries further down. Category is kept
+    # alongside raw bytes -- a DELETED_PALM_REC's category must match the
+    # device's real category or match_records() (jpilot's sync.c) refuses
+    # the delete just as surely as a byte mismatch would.
     current_raw = {}
+    current_category = {}
     if os.path.exists(db_path):
-        for _, uid, _cat, raw in pw._iter_raw_records(db_path):
+        for _, uid, cat, raw in pw._iter_raw_records(db_path):
             current_raw[uid] = raw
+            current_category[uid] = cat
 
     for item in cloud_items:
         gid = item.get("id")
@@ -316,7 +321,8 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
                     continue
                 raw = current_raw.get(pid)
                 if raw is not None:
-                    pc3_entries.append((pw.DELETED_PALM_REC, pid, 0, raw))
+                    cat = current_category.get(pid, 0)
+                    pc3_entries.append((pw.DELETED_PALM_REC, pid, cat, raw))
                 imap.forget(kind, pid)
                 stats["deleted"] += 1
 
