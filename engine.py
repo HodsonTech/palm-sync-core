@@ -213,6 +213,23 @@ def _reconcile_pending(imap, kind, db_path, read_fn, sig_from_row_fn):
     return resolved
 
 
+def _pc3_delete_raw(kind, raw):
+    """Bytes to put in a DELETED_PALM_REC's .pc3 body -- NOT necessarily
+    identical to the record's real raw bytes. Confirmed live via jpilot's
+    own sync.c: match_records() has a DatebookDB-specific 'gapfill byte'
+    hack that zeros byte offset 7 of the REMOTE record (read from the
+    device or jpilot's own local .pdb, depending on sync mode) before
+    comparing -- but does NOT touch our supplied .pc3 bytes. If our
+    bytes have anything nonzero there (which a device's own native
+    encoding often does), the comparison fails every time regardless of
+    how faithfully we preserved everything else, and the delete never
+    happens. Contacts/tasks have no such hack (a plain memcmp), so this
+    only applies to events."""
+    if kind == "event" and len(raw) > 7:
+        raw = raw[:7] + b"\x00" + raw[8:]
+    return raw
+
+
 class _SimpleRecStub:
     """Duck-typed stand-in for a PalmEvent/PalmContact/PalmTask, used ONLY
     for a pending-delete entry kept alive in the rebuilt .pdb (see
@@ -351,7 +368,8 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
                     write_list.append(
                         (_SimpleRecStub(cat, pid), current_raw[pid]))
                     pc3_entries.append(
-                        (pw.DELETED_PALM_REC, pid, cat, current_raw[pid]))
+                        (pw.DELETED_PALM_REC, pid, cat,
+                         _pc3_delete_raw(kind, current_raw[pid])))
                 continue
 
             if not row["confirmed"]:
@@ -384,7 +402,8 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
                 stats["deleted"] += 1
                 continue
             cat = current_category.get(pid, 0)
-            pc3_entries.append((pw.DELETED_PALM_REC, pid, cat, raw))
+            pc3_entries.append(
+                (pw.DELETED_PALM_REC, pid, cat, _pc3_delete_raw(kind, raw)))
             write_list.append((_SimpleRecStub(cat, pid), raw))
             imap.mark_pending_delete(kind, pid)
             stats["deleted"] += 1
