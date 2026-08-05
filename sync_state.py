@@ -61,6 +61,15 @@ def load_event_signatures() -> set:
         return set()
 
 
+def has_event_signatures() -> bool:
+    """Whether a down-sync has EVER recorded event signatures -- distinct
+    from load_event_signatures() being non-empty. A genuinely empty cloud
+    calendar also loads as an empty set, and confusing the two blocked
+    event push-up forever once the cloud calendar had zero events, even
+    for a single new device-created event (confirmed live)."""
+    return os.path.exists(_SIG_PATH_())
+
+
 # --- contact signatures written from 365 (same idea as events) ---
 def _CSIG_PATH_(): return paths.state_file("contact_sigs.json")
 
@@ -80,6 +89,11 @@ def load_contact_signatures() -> set:
             return set(json.load(f))
     except Exception:
         return set()
+
+
+def has_contact_signatures() -> bool:
+    """See has_event_signatures() -- same reasoning, same fix."""
+    return os.path.exists(_CSIG_PATH_())
 
 
 # --- signature -> 365 graph_id maps, for signature-based deletion detection ---

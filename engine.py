@@ -419,7 +419,8 @@ def cmd_pushup_contacts(cfg, gc, field_mapper, dry_run):
     rows = pw.read_contacts(d["contacts"])
     origin_sigs = st.load_contact_signatures()
     real_rows = [r for r in rows if r["Record ID"] not in (2, 3)]
-    if not origin_sigs and len(real_rows) > 5 and "--i-understand" not in sys.argv:
+    if (not st.has_contact_signatures() and len(real_rows) > 5
+            and "--i-understand" not in sys.argv):
         sys.exit(
             f"REFUSING contact push-up: no cloud-origin contact signatures "
             f"on record, but {len(real_rows)} contacts in the .db. Run "
@@ -563,7 +564,13 @@ def cmd_pushup_events(cfg, gc, field_mapper, dry_run):
     origin_sigs = st.load_event_signatures()
 
     rows = pw.read_events(d["calendar"])
-    if not origin_sigs and "--i-understand" not in sys.argv:
+    # has_event_signatures() (file existence), NOT origin_sigs being
+    # non-empty -- a genuinely empty cloud calendar also loads as an empty
+    # set, and confusing the two refused ALL event push-up forever once an
+    # account had zero cloud events (confirmed live). The >5 threshold
+    # mirrors cmd_pushup_contacts' same-purpose guard.
+    if (not st.has_event_signatures() and len(rows) > 5
+            and "--i-understand" not in sys.argv):
         sys.exit(
             "REFUSING: no cloud-origin event signatures on record. Run a "
             "normal `sync` first (it now records them), THEN push-up. "
@@ -879,9 +886,14 @@ def cmd_full(cfg, gc, field_mapper, confirm_deletes=False, force=False):
     print("=" * 60)
     print("STEP 1/3 — Pushing device-created records UP to the cloud")
     print("=" * 60)
-    # Contact/event push-up ONLY if cloud-origin signatures exist -- without
-    # them every record looks device-created and we'd duplicate everything.
-    if st.load_contact_signatures():
+    # Contact/event push-up ONLY once a down-sync has EVER recorded
+    # cloud-origin signatures -- without that, every record looks
+    # device-created and we'd duplicate everything. Checked via
+    # has_*_signatures() (file existence), NOT load_*_signatures() being
+    # non-empty -- a genuinely empty cloud contact/event list also loads
+    # as an empty set, and confusing the two blocked push-up forever once
+    # an account had zero contacts (confirmed live).
+    if st.has_contact_signatures():
         try:
             cmd_pushup_contacts(cfg, gc, field_mapper, dry_run=False)
         except SystemExit as e:
@@ -898,7 +910,7 @@ def cmd_full(cfg, gc, field_mapper, confirm_deletes=False, force=False):
         if str(e):
             print(str(e))
     print()
-    if st.load_event_signatures():
+    if st.has_event_signatures():
         try:
             cmd_pushup_events(cfg, gc, field_mapper, dry_run=False)
         except SystemExit as e:
