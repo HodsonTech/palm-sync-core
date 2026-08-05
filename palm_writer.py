@@ -526,6 +526,10 @@ def _pack_appointment_record(e: PalmEvent) -> bytes:
 
 
 def insert_events(db_path, events, make_backup=True):
+    """events: list of (PalmEvent, raw_override) pairs -- raw_override, if
+    not None, is written verbatim instead of repacking from the PalmEvent
+    (see engine.py's _stable_downsync_kind for why unchanged records carry
+    their existing raw bytes forward instead of always repacking)."""
     _check_jpilot_not_running()
     if make_backup:
         backup_db(db_path)
@@ -541,8 +545,8 @@ def insert_events(db_path, events, make_backup=True):
     pf = lib.pi_file_create(tmp_path.encode(), C.byref(info))
     _write_appinfo(pf, appinfo)
     n = 0
-    for e in events:
-        raw = _pack_appointment_record(e)
+    for e, raw_override in events:
+        raw = raw_override if raw_override is not None else _pack_appointment_record(e)
         lib.pi_file_append_record(pf, raw, len(raw), 0,
                                   int(e.category or 0), e.record_id)
         n += 1
@@ -598,6 +602,7 @@ def _pack_todo_record(t: PalmTask) -> bytes:
 
 
 def insert_tasks(db_path, tasks, make_backup=True):
+    """tasks: list of (PalmTask, raw_override) pairs -- see insert_events."""
     _check_jpilot_not_running()
     if make_backup:
         backup_db(db_path)
@@ -613,8 +618,8 @@ def insert_tasks(db_path, tasks, make_backup=True):
     pf = lib.pi_file_create(tmp_path.encode(), C.byref(info))
     _write_appinfo(pf, appinfo)
     n = 0
-    for t in tasks:
-        raw = _pack_todo_record(t)
+    for t, raw_override in tasks:
+        raw = raw_override if raw_override is not None else _pack_todo_record(t)
         lib.pi_file_append_record(pf, raw, len(raw), 0,
                                   int(t.category or 0), t.record_id)
         n += 1
@@ -680,6 +685,7 @@ def _pack_address_record(c: PalmContact) -> bytes:
 
 
 def insert_contacts(db_path, contacts, make_backup=True):
+    """contacts: list of (PalmContact, raw_override) pairs -- see insert_events."""
     _check_jpilot_not_running()
     if make_backup:
         backup_db(db_path)
@@ -695,8 +701,8 @@ def insert_contacts(db_path, contacts, make_backup=True):
     pf = lib.pi_file_create(tmp_path.encode(), C.byref(info))
     _write_appinfo(pf, appinfo)
     n = 0
-    for c in contacts:
-        raw = _pack_address_record(c)
+    for c, raw_override in contacts:
+        raw = raw_override if raw_override is not None else _pack_address_record(c)
         lib.pi_file_append_record(pf, raw, len(raw), 0,
                                   int(c.category or 0), c.record_id)
         n += 1

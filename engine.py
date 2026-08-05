@@ -222,11 +222,20 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
     the ONLY copy that ever lands locally, avoiding the duplication a
     placeholder local copy would cause). Also emits DELETED_PALM_REC for
     confirmed items the cloud no longer returns. Returns (write_list,
-    pc3_entries, stats)."""
+    pc3_entries, stats), where write_list holds (rec, raw_override) pairs
+    -- see the UNCHANGED branch below for what raw_override is and why.
+    """
     write_list = []
     pc3_entries = []
     seen_graph = set()
     stats = {"new": 0, "pending": 0, "changed": 0, "unchanged": 0, "deleted": 0}
+
+    # Read once, used both to preserve unchanged records' original bytes
+    # below and for deletion pc3 entries further down.
+    current_raw = {}
+    if os.path.exists(db_path):
+        for _, uid, _cat, raw in pw._iter_raw_records(db_path):
+            current_raw[uid] = raw
 
     for item in cloud_items:
         gid = item.get("id")
@@ -253,21 +262,35 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
                 stats["pending"] += 1
             continue
 
-        write_list.append(rec)
         if old_sig is not None and old_sig != sig:
+            write_list.append((rec, None))  # content changed -- must repack
             pc3_entries.append((pw.REPLACEMENT_PALM_REC, pid, 0, pack_fn(rec)))
             stats["changed"] += 1
         else:
+            # UNCHANGED: carry the EXISTING raw bytes forward verbatim
+            # instead of repacking from our own field-mapper reconstruction.
+            # Two real problems otherwise, both confirmed live: (1) our
+            # pack_fn hard-codes fields it doesn't round-trip (alarm,
+            # repeatType, etc. all get flattened to "none" on _every_
+            # rebuild), silently wiping a device-set alarm/repeat off an
+            # otherwise-untouched appointment; (2) jpilot's own HotSync
+            # deletion handling (sync.c's match_records()) requires a
+            # DELETED_PALM_REC's raw bytes to byte-for-byte match what's
+            # STILL PHYSICALLY on the device before it will actually
+            # delete anything -- our repacked bytes never matched the
+            # device's original encoding, so every deletion of a
+            # previously-synced record silently no-op'd (the .pc3 entry
+            # got consumed, but nothing was ever removed from the Palm).
+            # Falls back to a fresh pack only if this record's raw bytes
+            # genuinely aren't in the current .pdb yet (shouldn't normally
+            # happen for something already confirmed, but safe either way).
+            write_list.append((rec, current_raw.get(pid)))
             stats["unchanged"] += 1
 
     # Deletions: previously-confirmed graph_ids the cloud no longer returns.
     known = imap.graph_ids_for(kind)
     gone = known - seen_graph
     if gone:
-        current_raw = {}
-        if os.path.exists(db_path):
-            for _, uid, _cat, raw in pw._iter_raw_records(db_path):
-                current_raw[uid] = raw
         for gid in gone:
             row = imap.by_graph(kind, gid)
             if row and row["confirmed"]:
