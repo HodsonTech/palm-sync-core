@@ -213,6 +213,18 @@ def _reconcile_pending(imap, kind, db_path, read_fn, sig_from_row_fn):
     return resolved
 
 
+class _SimpleRecStub:
+    """Duck-typed stand-in for a PalmEvent/PalmContact/PalmTask, used ONLY
+    for a pending-delete entry kept alive in the rebuilt .pdb (see
+    _stable_downsync_kind's deletion handling). insert_events/insert_tasks/
+    insert_contacts only ever read .category/.record_id off these entries
+    -- the real pack function is never called, since raw_override is
+    always supplied for them -- so nothing else needs to be real."""
+    def __init__(self, category, record_id):
+        self.category = category
+        self.record_id = record_id
+
+
 def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
                           pack_fn, db_path, gc=None, list_id=None):
     """Core of the fix: partition this kind's cloud items into confirmed
@@ -293,38 +305,89 @@ def _stable_downsync_kind(imap, kind, cloud_items, build_fn, sig_from_rec_fn,
             stats["unchanged"] += 1
 
     # Deletions: previously-confirmed graph_ids the cloud no longer returns.
+    #
+    # This is a TWO-PHASE process, not immediate -- confirmed live via
+    # jpilot's own sync.c: fast_sync_local_recs (the sync path actually
+    # used after the first HotSync) decides whether to call
+    # dlp_DeleteRecord by reading the record back from jpilot's OWN LOCAL
+    # .pdb file, NOT the live device. If we forget the row and let the
+    # very same rebuild drop the record from write_list immediately, by
+    # the time a real HotSync runs, jpilot finds "no local record",
+    # wrongly concludes it's already gone from the Palm, and skips the
+    # actual device delete entirely -- the .pc3 entry still gets marked
+    # processed either way, so the record silently never leaves the
+    # device (confirmed live: a deletion that "succeeded" by every signal
+    # we could see -- .pc3 consumed, no errors -- left the record fully
+    # intact on the physical Palm, indefinitely).
+    #
+    # So: mark_pending_delete() instead of forget() on first detection,
+    # and KEEP writing the record's preserved bytes into the rebuilt .pdb
+    # (so jpilot's own local-file check still finds it) until a
+    # subsequent pass finds it genuinely gone from the .pdb -- which only
+    # happens once jpilot's own pdb_file_delete_record_by_id has actually
+    # removed it, meaning dlp_DeleteRecord actually ran against the
+    # device. Only then do we forget() for real.
     known = imap.graph_ids_for(kind)
     gone = known - seen_graph
     if gone:
         for gid in gone:
             row = imap.by_graph(kind, gid)
-            if row and row["confirmed"]:
-                pid = row["palm_id"]
-                # Safety net: "missing from this fetch" isn't proof of a
-                # real cloud-side deletion -- a windowed/paginated fetch
-                # can miss something that's still genuinely there. Confirm
-                # with a direct per-item GET before acting; on any doubt,
-                # do nothing this round rather than risk a false
-                # DELETED_PALM_REC.
-                still_there = None
-                if gc is not None:
-                    try:
-                        if kind == "event":
-                            still_there = gc.event_exists(gid)
-                        elif kind == "contact":
-                            still_there = gc.contact_exists(gid)
-                        elif kind == "task" and list_id:
-                            still_there = gc.task_exists(list_id, gid)
-                    except Exception:
-                        still_there = None
-                if still_there:
-                    continue
-                raw = current_raw.get(pid)
-                if raw is not None:
+            if not row:
+                continue
+            pid = row["palm_id"]
+
+            if row["pending_delete"]:
+                if current_raw.get(pid) is None:
+                    # Genuinely gone from the local .pdb now -- jpilot's
+                    # own HotSync actually removed it. Done.
+                    imap.forget(kind, pid)
+                else:
+                    # Still physically present. Keep it in the rebuild
+                    # and re-queue the same deletion -- either no real
+                    # HotSync has happened since, or the last one hit a
+                    # genuine conflict (device-side edit) and skipped the
+                    # delete, in which case retrying is the right call.
                     cat = current_category.get(pid, 0)
-                    pc3_entries.append((pw.DELETED_PALM_REC, pid, cat, raw))
+                    write_list.append(
+                        (_SimpleRecStub(cat, pid), current_raw[pid]))
+                    pc3_entries.append(
+                        (pw.DELETED_PALM_REC, pid, cat, current_raw[pid]))
+                continue
+
+            if not row["confirmed"]:
+                continue
+
+            # First time seeing this deletion.
+            # Safety net: "missing from this fetch" isn't proof of a real
+            # cloud-side deletion -- a windowed/paginated fetch can miss
+            # something that's still genuinely there. Confirm with a
+            # direct per-item GET before acting; on any doubt, do nothing
+            # this round rather than risk a false DELETED_PALM_REC.
+            still_there = None
+            if gc is not None:
+                try:
+                    if kind == "event":
+                        still_there = gc.event_exists(gid)
+                    elif kind == "contact":
+                        still_there = gc.contact_exists(gid)
+                    elif kind == "task" and list_id:
+                        still_there = gc.task_exists(list_id, gid)
+                except Exception:
+                    still_there = None
+            if still_there:
+                continue
+            raw = current_raw.get(pid)
+            if raw is None:
+                # Nothing to preserve/compare against -- can't queue a
+                # meaningful deletion at all, just drop our own tracking.
                 imap.forget(kind, pid)
                 stats["deleted"] += 1
+                continue
+            cat = current_category.get(pid, 0)
+            pc3_entries.append((pw.DELETED_PALM_REC, pid, cat, raw))
+            write_list.append((_SimpleRecStub(cat, pid), raw))
+            imap.mark_pending_delete(kind, pid)
+            stats["deleted"] += 1
 
     return write_list, pc3_entries, stats
 

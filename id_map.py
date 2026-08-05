@@ -50,12 +50,13 @@ PALM_ID_START = 1000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS idmap (
-    kind         TEXT NOT NULL,
-    graph_id     TEXT,
-    palm_id      INTEGER NOT NULL,
-    confirmed    INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT,
-    origin       TEXT NOT NULL DEFAULT 'graph',
+    kind           TEXT NOT NULL,
+    graph_id       TEXT,
+    palm_id        INTEGER NOT NULL,
+    confirmed      INTEGER NOT NULL DEFAULT 0,
+    content_hash   TEXT,
+    origin         TEXT NOT NULL DEFAULT 'graph',
+    pending_delete INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (kind, palm_id)
 );
 CREATE INDEX IF NOT EXISTS idx_graph ON idmap(kind, graph_id);
@@ -80,6 +81,10 @@ class IdMap:
         if "confirmed" not in cols:
             self.db.execute(
                 "ALTER TABLE idmap ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1")
+            self.db.commit()
+        if "pending_delete" not in cols:
+            self.db.execute(
+                "ALTER TABLE idmap ADD COLUMN pending_delete INTEGER NOT NULL DEFAULT 0")
             self.db.commit()
 
     def by_graph(self, kind, graph_id):
@@ -132,7 +137,8 @@ class IdMap:
         row = self.by_graph(kind, graph_id)
         if row:
             self.db.execute(
-                "UPDATE idmap SET content_hash=? WHERE kind=? AND graph_id=?",
+                "UPDATE idmap SET content_hash=?, pending_delete=0 "
+                "WHERE kind=? AND graph_id=?",
                 (content_hash, kind, graph_id))
             self.db.commit()
             return row["palm_id"], bool(row["confirmed"]), False
@@ -148,7 +154,8 @@ class IdMap:
         pushed to the device under real_palm_id (discovered via
         reconciliation after a HotSync)."""
         self.db.execute(
-            "UPDATE idmap SET palm_id=?, confirmed=1 WHERE kind=? AND graph_id=?",
+            "UPDATE idmap SET palm_id=?, confirmed=1, pending_delete=0 "
+            "WHERE kind=? AND graph_id=?",
             (real_palm_id, kind, graph_id))
         self.db.commit()
 
@@ -169,6 +176,35 @@ class IdMap:
         self.db.execute("DELETE FROM idmap WHERE kind=? AND palm_id=?",
                         (kind, palm_id))
         self.db.commit()
+
+    def mark_pending_delete(self, kind, palm_id):
+        """A cloud-side deletion was detected and a DELETED_PALM_REC was
+        queued, but NOT yet confirmed applied to the physical device --
+        confirmed live: jpilot's fast_sync_local_recs (the actual sync
+        path used after the very first HotSync) decides whether to call
+        dlp_DeleteRecord by reading the record back from jpilot's OWN
+        local .pdb file, not the live device. If our own down-sync
+        rebuild had already dropped the record from that file (which
+        forget() + a normal write_list rebuild would do), jpilot finds
+        'no local record', wrongly concludes it's already gone from the
+        Palm, and skips the actual device delete -- the .pc3 entry gets
+        marked processed either way, so the record silently never
+        actually leaves the device. Keeping the row (instead of calling
+        forget() immediately) is what lets _stable_downsync_kind keep
+        writing the record's preserved bytes back into the rebuilt .pdb
+        on every pass until a REAL HotSync has actually removed it (at
+        which point jpilot's own pdb_file_delete_record_by_id will have
+        already deleted it locally, and the next down-sync's presence
+        check finds it genuinely gone and calls forget() for real)."""
+        self.db.execute(
+            "UPDATE idmap SET pending_delete=1 WHERE kind=? AND palm_id=?",
+            (kind, palm_id))
+        self.db.commit()
+
+    def pending_deletes_for(self, kind):
+        return self.db.execute(
+            "SELECT * FROM idmap WHERE kind=? AND pending_delete=1",
+            (kind,)).fetchall()
 
     def graph_ids_for(self, kind):
         return {r["graph_id"] for r in self.all_for(kind) if r["graph_id"]}
